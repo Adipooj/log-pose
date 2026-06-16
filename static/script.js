@@ -1,15 +1,16 @@
-// static/script.js
-
 (() => {
+  "use strict";
+
   // =========================
   // CONFIG
   // =========================
   const UNLOCK_RADIUS_METERS = 50;
-  const GEO_UPDATE_MS = 400;          // throttle GPS updates
-  const ORIENTATION_UPDATE_MS = 40;   // throttle sensor updates
-  const SMOOTHING = 0.10;             // 0..1, higher = snappier
-  const DEAD_BAND_DEG = 0.8;          // ignore tiny jitter
-  const SNAP_NEAR_CARDINAL = 1.2;     // tiny magnet near exact values
+  const GEO_UPDATE_MS = 400;
+  const ORIENTATION_UPDATE_MS = 40;
+  const SMOOTHING_ACTIVE = 0.10;
+  const SMOOTHING_IDLE = 0.04;
+  const DEAD_BAND_DEG = 0.8;
+  const SNAP_NEAR_CARDINAL = 1.2;
 
   const STAGES = [
     { password: "aaryan", lat: 28.573680831410506, lon: 77.36733479575953, name: "First Log" },
@@ -23,11 +24,33 @@
   // =========================
   const el = {
     answer: document.getElementById("answer"),
-    status: document.getElementById("status"),
-    distance: document.getElementById("distance"),
-    direction: document.getElementById("direction"),
-    needle: document.getElementById("needle"),
-    compass: document.querySelector(".compass"),
+    unlockBtn: document.getElementById("unlockBtn"),
+    motionBtn: document.getElementById("motionBtn"),
+    resetBtn: document.getElementById("resetBtn"),
+
+    progressText: document.getElementById("progressText"),
+    statusPill: document.getElementById("statusPill"),
+    stageName: document.getElementById("stageName"),
+    fixChip: document.getElementById("fixChip"),
+
+    compassRing: document.getElementById("compassRing"),
+    distanceLabel: document.getElementById("distanceLabel"),
+    bearingValue: document.getElementById("bearingValue"),
+    compassState: document.getElementById("compassState"),
+    message: document.getElementById("message"),
+
+    distanceText: document.getElementById("distanceText"),
+    directionText: document.getElementById("directionText"),
+    lastFixText: document.getElementById("lastFixText"),
+    motionText: document.getElementById("motionText"),
+    stageDots: document.getElementById("stageDots"),
+
+    flash: document.getElementById("flash"),
+    successOverlay: document.getElementById("successOverlay"),
+    successSubtitle: document.getElementById("successSubtitle"),
+
+    targetDot: document.getElementById("targetDot"),
+    targetLabel: document.getElementById("targetLabel"),
   };
 
   // =========================
@@ -36,14 +59,21 @@
   let stageIndex = 0;
   let unlocked = false;
   let target = null;
+  let finished = false;
 
-  let deviceHeading = 0;        // from sensor
-  let targetBearing = 0;        // from GPS to target
-  let displayedAngle = 0;       // smoothed final angle
+  let deviceHeading = 0;
+  let targetBearing = 0;
+  let displayedAngle = 0;
+
   let lastGeoUpdate = 0;
   let lastOrientationUpdate = 0;
   let lastDistance = null;
+  let lastFixAt = null;
+  let geoWatchId = null;
   let reachLock = false;
+
+  let motionReady = false;
+  let motionState = "Pending";
 
   // =========================
   // HELPERS
@@ -53,23 +83,21 @@
   }
 
   function angleDelta(a, b) {
-    // shortest signed difference from a -> b
     let d = normalizeAngle(b) - normalizeAngle(a);
     if (d > 180) d -= 360;
     if (d < -180) d += 360;
     return d;
   }
 
-  function smoothAngle(current, target, factor = SMOOTHING) {
-    const d = angleDelta(current, target);
+  function smoothAngle(current, targetAngle, factor) {
+    const d = angleDelta(current, targetAngle);
     if (Math.abs(d) < DEAD_BAND_DEG) return current;
 
     let next = current + d * factor;
     next = normalizeAngle(next);
 
-    // if we are extremely close, snap to avoid endless micro-jitter
-    if (Math.abs(angleDelta(next, target)) < SNAP_NEAR_CARDINAL) {
-      return normalizeAngle(target);
+    if (Math.abs(angleDelta(next, targetAngle)) < SNAP_NEAR_CARDINAL) {
+      return normalizeAngle(targetAngle);
     }
     return next;
   }
@@ -114,9 +142,17 @@
   }
 
   function formatDistance(meters) {
-    if (!Number.isFinite(meters)) return "--";
+    if (!Number.isFinite(meters)) return "—";
     if (meters < 1000) return `${Math.round(meters)} m`;
     return `${(meters / 1000).toFixed(2)} km`;
+  }
+
+  function formatTimeAgo(ts) {
+    if (!ts) return "No fix yet";
+    const diff = Date.now() - ts.getTime();
+    if (diff < 5000) return "Just now";
+    if (diff < 60000) return `${Math.round(diff / 1000)}s ago`;
+    return `${Math.round(diff / 60000)}m ago`;
   }
 
   function vibrate(pattern) {
@@ -125,61 +161,188 @@
     }
   }
 
-  function setStatus(text) {
-    if (el.status) el.status.textContent = text;
+  function setText(node, text) {
+    if (node) node.textContent = text;
   }
 
-  function updateCompassUI(finalAngle, currentBearing, currentDistance) {
-    if (el.needle) {
-      el.needle.style.transform = `rotate(${finalAngle}deg)`;
-    }
+  function pulseFlash() {
+    if (!el.flash) return;
+    el.flash.classList.remove("hidden");
+    el.flash.style.opacity = "1";
+    window.setTimeout(() => {
+      el.flash.style.opacity = "0";
+      window.setTimeout(() => {
+        el.flash.classList.add("hidden");
+      }, 240);
+    }, 120);
+  }
 
-    if (el.distance) {
-      el.distance.textContent = `Distance: ${formatDistance(currentDistance)}`;
-    }
+  function showSuccessOverlay(subtitle) {
+    if (!el.successOverlay) return;
+    if (el.successSubtitle) el.successSubtitle.textContent = subtitle;
+    el.successOverlay.classList.remove("hidden");
+    window.setTimeout(() => {
+      el.successOverlay.classList.add("hidden");
+    }, 1800);
+  }
 
-    if (el.direction) {
-      el.direction.textContent = `Direction: ${Math.round(currentBearing)}° ${compassPoint(currentBearing)}`;
-    }
+  function renderStageDots() {
+    if (!el.stageDots) return;
 
-    if (el.compass) {
-      // optional subtle rotation if your compass container supports it
-      el.compass.style.setProperty("--compass-angle", `${finalAngle}deg`);
-    }
+    el.stageDots.innerHTML = STAGES.map((_, i) => {
+      const cls =
+        i < stageIndex
+          ? "dot reached"
+          : i === stageIndex && !finished
+            ? "dot active"
+            : "dot";
+      return `<span class="${cls}" aria-hidden="true"></span>`;
+    }).join("");
   }
 
   function currentStage() {
     return STAGES[stageIndex] || null;
   }
 
+  function updateHUD() {
+    const total = STAGES.length;
+    const done = Math.min(stageIndex, total);
+
+    setText(el.progressText, `${done}/${total} islands reached`);
+    setText(el.stageName, finished ? "Treasure Found" : (currentStage()?.name || "Treasure Found"));
+    setText(el.statusPill, finished ? "Treasure found" : unlocked ? "Compass awake" : "Compass dormant");
+    setText(el.compassState, finished ? "Complete" : unlocked ? "Active" : "Dormant");
+    setText(el.fixChip, lastDistance == null ? "No fix yet" : formatDistance(lastDistance));
+    setText(el.distanceLabel, lastDistance == null ? "—" : formatDistance(lastDistance));
+    setText(el.bearingValue, Number.isFinite(targetBearing) ? `${Math.round(targetBearing)}°` : "—");
+    setText(el.distanceText, lastDistance == null ? "—" : formatDistance(lastDistance));
+    setText(el.directionText, Number.isFinite(targetBearing) ? `${Math.round(targetBearing)}° ${compassPoint(targetBearing)}` : "—");
+    setText(el.lastFixText, formatTimeAgo(lastFixAt));
+
+    if (el.motionText) {
+      el.motionText.textContent = motionState;
+    }
+
+    if (el.targetLabel) {
+      el.targetLabel.textContent = target ? target.name.toUpperCase() : "TARGET";
+    }
+
+    if (el.targetDot) {
+      const opacity = lastDistance == null ? 0.35 : Math.max(0.25, 1 - lastDistance / 700);
+      el.targetDot.style.opacity = String(opacity);
+    }
+
+    if (el.message) {
+      if (finished) {
+        el.message.textContent = "🏴‍☠️ Treasure found. The hunt is complete.";
+      } else if (!unlocked) {
+        el.message.textContent = "Enter the password for the current island to wake the Log Pose.";
+      }
+    }
+
+    renderStageDots();
+  }
+
+  function stopGeoWatch() {
+    if (geoWatchId != null && navigator.geolocation && typeof navigator.geolocation.clearWatch === "function") {
+      navigator.geolocation.clearWatch(geoWatchId);
+      geoWatchId = null;
+    }
+  }
+
+  function resetHunt() {
+    stopGeoWatch();
+
+    stageIndex = 0;
+    unlocked = false;
+    target = null;
+    finished = false;
+
+    deviceHeading = 0;
+    targetBearing = 0;
+    displayedAngle = 0;
+    lastDistance = null;
+    lastFixAt = null;
+    reachLock = false;
+
+    if (el.answer) el.answer.value = "";
+
+    if (el.compassRing) {
+      el.compassRing.style.transform = "rotate(0deg)";
+    }
+
+    if (el.flash) {
+      el.flash.classList.add("hidden");
+      el.flash.style.opacity = "0";
+    }
+
+    if (el.successOverlay) {
+      el.successOverlay.classList.add("hidden");
+    }
+
+    motionState = motionReady ? "Enabled" : "Pending";
+
+    setText(el.message, "Enter the first password to wake the Log Pose.");
+    setText(el.statusPill, "Compass dormant");
+    setText(el.compassState, "Dormant");
+
+    updateHUD();
+    pulseFlash();
+    vibrate(20);
+  }
+
   function unlockStage() {
     unlocked = true;
     reachLock = false;
-    setStatus(`Compass awakened — ${currentStage()?.name || "next island"} unlocked.`);
+    motionState = motionReady ? "Enabled" : motionState;
+
+    setText(el.message, `Compass awakened — ${currentStage()?.name || "next island"} unlocked.`);
+    setText(el.statusPill, "Compass awake");
+    setText(el.compassState, "Active");
+
+    updateHUD();
+    pulseFlash();
     vibrate([25, 30, 25]);
   }
 
   function advanceStage() {
+    const prevStage = currentStage();
     stageIndex += 1;
+
     unlocked = false;
     target = null;
     reachLock = false;
+    lastDistance = null;
+    targetBearing = 0;
     displayedAngle = 0;
     deviceHeading = 0;
-    targetBearing = 0;
+    lastFixAt = null;
 
     if (el.answer) el.answer.value = "";
 
     if (stageIndex >= STAGES.length) {
-      setStatus("🏴‍☠️ Treasure found. The hunt is complete.");
+      finished = true;
+      setText(el.message, "🏴‍☠️ Treasure found. The hunt is complete.");
+      setText(el.statusPill, "Treasure found");
+      setText(el.compassState, "Complete");
+      pulseFlash();
+      showSuccessOverlay(prevStage ? `The final island was reached after ${prevStage.name}.` : "The final island was reached.");
       vibrate([60, 40, 60, 40, 120]);
+      updateHUD();
       return;
     }
 
-    setStatus(`A new log awakens. Solve the next clue.`);
+    setText(el.message, "A new log awakens. Solve the next clue.");
+    setText(el.statusPill, "Compass dormant");
+    setText(el.compassState, "Dormant");
+    updateHUD();
+    pulseFlash();
+    vibrate([30, 20, 30]);
   }
 
   function submitAnswer() {
+    if (finished) return;
+
     const stage = currentStage();
     if (!stage) return;
 
@@ -189,13 +352,14 @@
       target = stage;
       unlockStage();
     } else {
-      setStatus("Wrong password. The sea rejects this course.");
+      setText(el.message, "Wrong password. The sea rejects this course.");
+      pulseFlash();
       vibrate(35);
     }
   }
 
   // =========================
-  // MOTION / COMPASS HEADING
+  // MOTION
   // =========================
   function handleOrientation(event) {
     const now = performance.now();
@@ -204,25 +368,22 @@
 
     let heading = null;
 
-    // iOS Safari
     if (typeof event.webkitCompassHeading === "number") {
       heading = normalizeAngle(event.webkitCompassHeading);
     } else if (typeof event.alpha === "number") {
-      // Generic fallback
-      const screenAngle = (screen.orientation && typeof screen.orientation.angle === "number")
-        ? screen.orientation.angle
-        : (typeof window.orientation === "number" ? window.orientation : 0);
+      const screenAngle =
+        (screen.orientation && typeof screen.orientation.angle === "number")
+          ? screen.orientation.angle
+          : (typeof window.orientation === "number" ? window.orientation : 0);
 
       heading = normalizeAngle(360 - event.alpha + screenAngle);
     }
 
     if (Number.isFinite(heading)) {
       deviceHeading = heading;
-      if (!unlocked) {
-        // Keep the idle compass calm instead of spinning wildly
-        displayedAngle = smoothAngle(displayedAngle, heading, 0.06);
-        updateCompassUI(displayedAngle, heading, lastDistance ?? 0);
-      }
+      motionReady = true;
+      motionState = "Enabled";
+      updateHUD();
     }
   }
 
@@ -230,25 +391,41 @@
     try {
       const DO = window.DeviceOrientationEvent;
       if (!DO) {
-        setStatus("Motion sensors are unavailable on this device.");
+        motionState = "Unsupported";
+        motionReady = false;
+        updateHUD();
+        setText(el.message, "Motion sensors are unavailable on this device.");
         return;
       }
 
       if (typeof DO.requestPermission === "function") {
         const result = await DO.requestPermission();
         if (result === "granted") {
+          motionReady = true;
+          motionState = "Enabled";
           window.addEventListener("deviceorientation", handleOrientation, true);
           window.addEventListener("deviceorientationabsolute", handleOrientation, true);
-          setStatus("Motion access granted.");
+          setText(el.message, "Motion access granted.");
         } else {
-          setStatus("Motion access denied.");
+          motionState = "Denied";
+          motionReady = false;
+          setText(el.message, "Motion access denied.");
         }
       } else {
+        motionReady = true;
+        motionState = "Enabled";
         window.addEventListener("deviceorientation", handleOrientation, true);
         window.addEventListener("deviceorientationabsolute", handleOrientation, true);
+        setText(el.message, "Motion enabled.");
       }
+
+      updateHUD();
+      pulseFlash();
     } catch {
-      setStatus("Motion permission could not be enabled.");
+      motionState = "Denied";
+      motionReady = false;
+      setText(el.message, "Motion permission could not be enabled.");
+      updateHUD();
     }
   }
 
@@ -257,17 +434,19 @@
   // =========================
   function startTracking() {
     if (!navigator.geolocation) {
-      setStatus("Geolocation is unavailable on this browser.");
+      setText(el.message, "Geolocation is unavailable on this browser.");
       return;
     }
 
-    navigator.geolocation.watchPosition(
+    stopGeoWatch();
+
+    geoWatchId = navigator.geolocation.watchPosition(
       (pos) => {
         const now = Date.now();
         if (now - lastGeoUpdate < GEO_UPDATE_MS) return;
         lastGeoUpdate = now;
 
-        if (!unlocked || !target) return;
+        if (!unlocked || !target || finished) return;
 
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
@@ -276,28 +455,34 @@
         const bearing = getBearing(lat, lon, target.lat, target.lon);
 
         lastDistance = dist;
+        lastFixAt = new Date();
         targetBearing = bearing;
 
-        // Key formula:
-        // final compass rotation = target bearing - device heading
         const rawFinal = normalizeAngle(bearing - deviceHeading);
+        displayedAngle = smoothAngle(displayedAngle, rawFinal, SMOOTHING_ACTIVE);
 
-        // Smooth the actual displayed angle toward the raw final angle
-        displayedAngle = smoothAngle(displayedAngle, rawFinal, SMOOTHING);
+        if (el.compassRing) {
+          el.compassRing.style.transform = `rotate(${displayedAngle}deg)`;
+        }
 
-        updateCompassUI(displayedAngle, bearing, dist);
+        updateHUD();
 
         if (dist <= UNLOCK_RADIUS_METERS && !reachLock) {
           reachLock = true;
+          setText(el.message, "Island reached. Next clue unlocked.");
+          setText(el.statusPill, "Island reached");
+          pulseFlash();
           vibrate([40, 30, 40]);
-          setStatus("Island reached. Next clue unlocked.");
-          setTimeout(() => {
+
+          window.setTimeout(() => {
             advanceStage();
           }, 850);
         }
       },
       () => {
-        setStatus("Enable location access to continue the hunt.");
+        setText(el.message, "Enable location access to continue the hunt.");
+        setText(el.compassState, "Dormant");
+        updateHUD();
       },
       {
         enableHighAccuracy: true,
@@ -308,49 +493,51 @@
   }
 
   // =========================
-  // RAF LOOP FOR SMOOTHNESS
+  // RAF SMOOTHING LOOP
   // =========================
   function animationLoop() {
+    if (finished) {
+      requestAnimationFrame(animationLoop);
+      return;
+    }
+
     if (unlocked && target) {
       const rawFinal = normalizeAngle(targetBearing - deviceHeading);
-      displayedAngle = smoothAngle(displayedAngle, rawFinal, SMOOTHING);
-      updateCompassUI(displayedAngle, targetBearing, lastDistance ?? 0);
-    } else if (!unlocked && Number.isFinite(deviceHeading)) {
-      displayedAngle = smoothAngle(displayedAngle, deviceHeading, 0.04);
-      updateCompassUI(displayedAngle, deviceHeading, lastDistance ?? 0);
+      displayedAngle = smoothAngle(displayedAngle, rawFinal, SMOOTHING_ACTIVE);
+    } else if (!unlocked) {
+      displayedAngle = smoothAngle(displayedAngle, deviceHeading, SMOOTHING_IDLE);
+    }
+
+    if (el.compassRing) {
+      el.compassRing.style.transform = `rotate(${displayedAngle}deg)`;
     }
 
     requestAnimationFrame(animationLoop);
   }
 
   // =========================
-  // EVENTS
+  // INIT
   // =========================
-  document.addEventListener("DOMContentLoaded", async () => {
+  document.addEventListener("DOMContentLoaded", () => {
+    if (el.unlockBtn) el.unlockBtn.addEventListener("click", submitAnswer);
+    if (el.motionBtn) el.motionBtn.addEventListener("click", requestMotionPermissionIfNeeded);
+    if (el.resetBtn) el.resetBtn.addEventListener("click", resetHunt);
+
     if (el.answer) {
       el.answer.addEventListener("keydown", (e) => {
         if (e.key === "Enter") submitAnswer();
       });
     }
 
-    if (document.getElementById("unlockBtn")) {
-      document.getElementById("unlockBtn").addEventListener("click", submitAnswer);
-    }
-
-    if (document.getElementById("motionBtn")) {
-      document.getElementById("motionBtn").addEventListener("click", requestMotionPermissionIfNeeded);
-    }
-
-    // Start calm idle animation
-    requestAnimationFrame(animationLoop);
-
-    // Start GPS tracking immediately; it only becomes active once unlocked
+    renderStageDots();
+    updateHUD();
+    setText(el.message, "Enter the first password to wake the Log Pose.");
     startTracking();
-
-    setStatus("Awaiting the first password...");
+    requestAnimationFrame(animationLoop);
   });
 
-  // Expose for inline button handlers if your HTML uses them
+  // Expose for debugging / inline use
   window.submitAnswer = submitAnswer;
   window.requestMotionPermissionIfNeeded = requestMotionPermissionIfNeeded;
+  window.resetHunt = resetHunt;
 })();
