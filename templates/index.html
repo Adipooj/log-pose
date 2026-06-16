@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Log Pose</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="ocean"></div>
+  <div class="stars"></div>
+  <div class="glow"></div>
+
+  <main class="shell">
+    <header class="masthead glass">
+      <div class="brand">
+        <div class="sigil">☸</div>
+        <div>
+          <div class="eyebrow">TREASURE HUNT LOG POSE</div>
+          <h1>Log Pose</h1>
+        </div>
+      </div>
+
+      <div class="topline">
+        <div id="progressText">0/{{ stages }} islands reached</div>
+        <div id="statusPill" class="pill">Compass dormant</div>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="compass-card glass">
+        <div class="compass-header">
+          <div>
+            <div class="eyebrow">Navigation</div>
+            <div class="subtle" id="stageName">First Log</div>
+          </div>
+          <div class="chip" id="fixChip">No fix yet</div>
+        </div>
+
+        <div class="compass-wrap">
+          <div class="compass-halo"></div>
+
+          <div class="compass-ring" id="compassRing">
+            <div class="ring-shadow"></div>
+            <div class="cardinal n">N</div>
+            <div class="cardinal e">E</div>
+            <div class="cardinal s">S</div>
+            <div class="cardinal w">W</div>
+
+            <div class="tick t0"></div>
+            <div class="tick t1"></div>
+            <div class="tick t2"></div>
+            <div class="tick t3"></div>
+            <div class="tick t4"></div>
+            <div class="tick t5"></div>
+            <div class="tick t6"></div>
+            <div class="tick t7"></div>
+            <div class="tick t8"></div>
+            <div class="tick t9"></div>
+            <div class="tick t10"></div>
+            <div class="tick t11"></div>
+
+            <div class="rose">
+              <div class="rose-core"></div>
+              <div class="rose-label" id="distanceLabel">—</div>
+            </div>
+
+            <div class="needle-shell">
+              <div class="needle north"></div>
+              <div class="needle south"></div>
+            </div>
+
+            <div class="target-dot" id="targetDot"></div>
+            <div class="target-label" id="targetLabel">TARGET</div>
+          </div>
+        </div>
+
+        <div class="readout">
+          <div class="readout-box">
+            <div class="mini-label">Target course</div>
+            <div class="mini-value" id="bearingValue">—</div>
+          </div>
+          <div class="readout-box">
+            <div class="mini-label">Compass state</div>
+            <div class="mini-value" id="compassState">Dormant</div>
+          </div>
+        </div>
+
+        <div class="message" id="message">Enter the first password to wake the Log Pose.</div>
+      </div>
+
+      <aside class="control-card glass">
+        <div class="eyebrow">Clue lock</div>
+        <p class="control-copy">
+          Speak the password for the current island. Once the Log Pose wakes, the compass will follow your phone and the hidden destination.
+        </p>
+
+        <div class="input-row">
+          <input id="answer" type="password" placeholder="Enter password" autocomplete="off" />
+          <button id="unlockBtn">Unlock</button>
+        </div>
+
+        <div class="secondary-grid">
+          <div class="stat">
+            <span class="mini-label">Distance</span>
+            <strong id="distanceText">—</strong>
+          </div>
+          <div class="stat">
+            <span class="mini-label">Direction</span>
+            <strong id="directionText">—</strong>
+          </div>
+          <div class="stat">
+            <span class="mini-label">Last fix</span>
+            <strong id="lastFixText">—</strong>
+          </div>
+          <div class="stat">
+            <span class="mini-label">Motion</span>
+            <strong id="motionText">Pending</strong>
+          </div>
+        </div>
+
+        <div class="buttons">
+          <button id="motionBtn" class="ghost">Enable motion</button>
+          <button id="resetBtn" class="ghost">Reset</button>
+        </div>
+
+        <div class="clue-strip">
+          <div class="eyebrow">Progress</div>
+          <div class="dots" id="stageDots"></div>
+        </div>
+      </aside>
+    </section>
+  </main>
+
+  <div id="flash" class="flash hidden"></div>
+  <div id="successOverlay" class="success-overlay hidden">
+    <div class="success-card">
+      <div class="success-title">Island reached</div>
+      <div class="success-subtitle" id="successSubtitle">A new log awakens.</div>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+</html>
