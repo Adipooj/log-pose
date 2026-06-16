@@ -216,4 +216,4 @@ def api_reset():
     return jsonify({"ok": True, "message": "Session reset."})
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run()
