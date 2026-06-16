@@ -1,326 +1,356 @@
-const state = {
-  stageIndex: 0,
-  unlocked: false,
-  completed: [],
-  lastMessage: 'Enter the first password to wake the Log Pose.',
-  distance: null,
-  bearing: 0,
-  heading: 0,
-  targetBearing: 0,
-  targetDisplayAngle: 0,
-  displayAngle: 0,
-  motionReady: false,
-  gpsReady: false,
-  lastFix: null,
-  finished: false,
-  targetLabel: 'First Log',
-  progressText: '0/4 islands reached',
-  lastSentAt: 0,
-  lastSplashAt: 0,
-};
+// static/script.js
 
-const el = {};
-function cacheDom() {
-  el.answer = document.getElementById('answer');
-  el.unlockBtn = document.getElementById('unlockBtn');
-  el.motionBtn = document.getElementById('motionBtn');
-  el.resetBtn = document.getElementById('resetBtn');
-  el.message = document.getElementById('message');
-  el.statusPill = document.getElementById('statusPill');
-  el.progressText = document.getElementById('progressText');
-  el.stageName = document.getElementById('stageName');
-  el.fixChip = document.getElementById('fixChip');
-  el.distanceText = document.getElementById('distanceText');
-  el.directionText = document.getElementById('directionText');
-  el.lastFixText = document.getElementById('lastFixText');
-  el.motionText = document.getElementById('motionText');
-  el.distanceLabel = document.getElementById('distanceLabel');
-  el.bearingValue = document.getElementById('bearingValue');
-  el.compassState = document.getElementById('compassState');
-  el.targetLabel = document.getElementById('targetLabel');
-  el.targetDot = document.getElementById('targetDot');
-  el.flash = document.getElementById('flash');
-  el.successOverlay = document.getElementById('successOverlay');
-  el.successSubtitle = document.getElementById('successSubtitle');
-  el.stageDots = document.getElementById('stageDots');
-  el.compassRing = document.getElementById('compassRing');
-}
+(() => {
+  // =========================
+  // CONFIG
+  // =========================
+  const UNLOCK_RADIUS_METERS = 50;
+  const GEO_UPDATE_MS = 400;          // throttle GPS updates
+  const ORIENTATION_UPDATE_MS = 40;   // throttle sensor updates
+  const SMOOTHING = 0.10;             // 0..1, higher = snappier
+  const DEAD_BAND_DEG = 0.8;          // ignore tiny jitter
+  const SNAP_NEAR_CARDINAL = 1.2;     // tiny magnet near exact values
 
-function degToRad(d) {
-  return d * Math.PI / 180;
-}
+  const STAGES = [
+    { password: "aaryan", lat: 28.573680831410506, lon: 77.36733479575953, name: "First Log" },
+    { password: "aditya", lat: 28.567157868385173, lon: 77.32114207516422, name: "Second Log" },
+    { password: "vanya", lat: 28.566992798291995, lon: 77.32549283808748, name: "Third Log" },
+    { password: "yash", lat: 28.54140182564927, lon: 77.3468556111019, name: "Fourth Log" },
+  ];
 
-function normalizeAngle(deg) {
-  return ((deg % 360) + 360) % 360;
-}
+  // =========================
+  // DOM
+  // =========================
+  const el = {
+    answer: document.getElementById("answer"),
+    status: document.getElementById("status"),
+    distance: document.getElementById("distance"),
+    direction: document.getElementById("direction"),
+    needle: document.getElementById("needle"),
+    compass: document.querySelector(".compass"),
+  };
 
-function bearingLabel(deg) {
-  const labels = ['N','NE','E','SE','S','SW','W','NW'];
-  return labels[Math.round(normalizeAngle(deg) / 45) % 8];
-}
+  // =========================
+  // STATE
+  // =========================
+  let stageIndex = 0;
+  let unlocked = false;
+  let target = null;
 
-function formatDistance(meters) {
-  if (meters == null || !Number.isFinite(meters)) return '—';
-  if (meters < 1000) return `${Math.round(meters)} m`;
-  return `${(meters / 1000).toFixed(2)} km`;
-}
+  let deviceHeading = 0;        // from sensor
+  let targetBearing = 0;        // from GPS to target
+  let displayedAngle = 0;       // smoothed final angle
+  let lastGeoUpdate = 0;
+  let lastOrientationUpdate = 0;
+  let lastDistance = null;
+  let reachLock = false;
 
-function haversineMeters(lat1, lon1, lat2, lon2) {
-  const R = 6371000;
-  const dLat = degToRad(lat2 - lat1);
-  const dLon = degToRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(degToRad(lat1)) * Math.cos(degToRad(lat2)) *
-    Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function initialBearingDegrees(lat1, lon1, lat2, lon2) {
-  const φ1 = degToRad(lat1);
-  const φ2 = degToRad(lat2);
-  const λ1 = degToRad(lon1);
-  const λ2 = degToRad(lon2);
-  const y = Math.sin(λ2 - λ1) * Math.cos(φ2);
-  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(λ2 - λ1);
-  return normalizeAngle((Math.atan2(y, x) * 180 / Math.PI));
-}
-
-function setStatus(text) {
-  el.message.textContent = text;
-}
-
-function renderStageDots() {
-  el.stageDots.innerHTML = '';
-  for (let i = 0; i < 4; i++) {
-    const dot = document.createElement('div');
-    dot.className = 'dot';
-    if (state.completed[i]) dot.classList.add('done');
-    if (i === state.stageIndex && !state.finished) dot.classList.add('current');
-    el.stageDots.appendChild(dot);
+  // =========================
+  // HELPERS
+  // =========================
+  function normalizeAngle(deg) {
+    return ((deg % 360) + 360) % 360;
   }
-}
 
-function updateUIFromState(payload) {
-  state.stageIndex = payload.stage_index ?? state.stageIndex;
-  state.unlocked = !!payload.unlocked;
-  state.completed = Array.isArray(payload.completed) ? payload.completed : state.completed;
-  state.lastMessage = payload.last_message || state.lastMessage;
-  state.finished = !!payload.finished;
-  state.progressText = payload.progress_text || state.progressText;
-  state.targetLabel = payload.stage_name || state.targetLabel;
+  function angleDelta(a, b) {
+    // shortest signed difference from a -> b
+    let d = normalizeAngle(b) - normalizeAngle(a);
+    if (d > 180) d -= 360;
+    if (d < -180) d += 360;
+    return d;
+  }
 
-  el.stageName.textContent = state.finished ? 'Treasure Found' : state.targetLabel;
-  el.progressText.textContent = state.progressText;
-  el.statusPill.textContent = state.finished ? 'Hunt complete' : (state.unlocked ? 'Compass awake' : 'Compass dormant');
-  el.compassState.textContent = state.finished ? 'Complete' : (state.unlocked ? 'Awake' : 'Dormant');
-  el.motionText.textContent = state.motionReady ? 'Ready' : 'Pending';
-  el.targetLabel.textContent = state.finished ? 'TREASURE' : (state.unlocked ? 'TARGET' : 'LOCKED');
-  setStatus(state.lastMessage);
-  renderStageDots();
-}
+  function smoothAngle(current, target, factor = SMOOTHING) {
+    const d = angleDelta(current, target);
+    if (Math.abs(d) < DEAD_BAND_DEG) return current;
 
-function showFlash() {
-  el.flash.classList.remove('hidden');
-  el.flash.classList.add('show');
-  clearTimeout(el.flash._timer);
-  el.flash._timer = setTimeout(() => {
-    el.flash.classList.remove('show');
-    setTimeout(() => el.flash.classList.add('hidden'), 450);
-  }, 220);
-}
+    let next = current + d * factor;
+    next = normalizeAngle(next);
 
-function showSuccess(subtitle) {
-  el.successSubtitle.textContent = subtitle;
-  el.successOverlay.classList.remove('hidden');
-  el.successOverlay.classList.add('show');
-  clearTimeout(el.successOverlay._timer);
-  el.successOverlay._timer = setTimeout(() => {
-    el.successOverlay.classList.remove('show');
-    setTimeout(() => el.successOverlay.classList.add('hidden'), 450);
-  }, 1600);
-}
+    // if we are extremely close, snap to avoid endless micro-jitter
+    if (Math.abs(angleDelta(next, target)) < SNAP_NEAR_CARDINAL) {
+      return normalizeAngle(target);
+    }
+    return next;
+  }
 
-async function fetchState() {
-  const res = await fetch('/api/state');
-  const payload = await res.json();
-  updateUIFromState(payload);
-}
+  function toRadians(deg) {
+    return (deg * Math.PI) / 180;
+  }
 
-async function verifyPassword() {
-  const password = (el.answer.value || '').trim().toLowerCase();
-  if (!password) return;
+  function toDegrees(rad) {
+    return (rad * 180) / Math.PI;
+  }
 
-  el.unlockBtn.disabled = true;
-  try {
-    const res = await fetch('/api/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
-    });
-    const payload = await res.json();
-    if (!res.ok) {
-      setStatus(payload.message || 'Wrong word. The sea rejects this course.');
-      el.answer.classList.add('shake');
-      setTimeout(() => el.answer.classList.remove('shake'), 450);
+  function getDistance(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const dLat = toRadians(lat2 - lat1);
+    const dLon = toRadians(lon2 - lon1);
+
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRadians(lat1)) *
+        Math.cos(toRadians(lat2)) *
+        Math.sin(dLon / 2) *
+        Math.sin(dLon / 2);
+
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function getBearing(lat1, lon1, lat2, lon2) {
+    const y = Math.sin(toRadians(lon2 - lon1)) * Math.cos(toRadians(lat2));
+    const x =
+      Math.cos(toRadians(lat1)) * Math.sin(toRadians(lat2)) -
+      Math.sin(toRadians(lat1)) *
+        Math.cos(toRadians(lat2)) *
+        Math.cos(toRadians(lon2 - lon1));
+
+    return normalizeAngle(toDegrees(Math.atan2(y, x)));
+  }
+
+  function compassPoint(bearing) {
+    const points = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    return points[Math.round(normalizeAngle(bearing) / 45) % 8];
+  }
+
+  function formatDistance(meters) {
+    if (!Number.isFinite(meters)) return "--";
+    if (meters < 1000) return `${Math.round(meters)} m`;
+    return `${(meters / 1000).toFixed(2)} km`;
+  }
+
+  function vibrate(pattern) {
+    if ("vibrate" in navigator) {
+      navigator.vibrate(pattern);
+    }
+  }
+
+  function setStatus(text) {
+    if (el.status) el.status.textContent = text;
+  }
+
+  function updateCompassUI(finalAngle, currentBearing, currentDistance) {
+    if (el.needle) {
+      el.needle.style.transform = `rotate(${finalAngle}deg)`;
+    }
+
+    if (el.distance) {
+      el.distance.textContent = `Distance: ${formatDistance(currentDistance)}`;
+    }
+
+    if (el.direction) {
+      el.direction.textContent = `Direction: ${Math.round(currentBearing)}° ${compassPoint(currentBearing)}`;
+    }
+
+    if (el.compass) {
+      // optional subtle rotation if your compass container supports it
+      el.compass.style.setProperty("--compass-angle", `${finalAngle}deg`);
+    }
+  }
+
+  function currentStage() {
+    return STAGES[stageIndex] || null;
+  }
+
+  function unlockStage() {
+    unlocked = true;
+    reachLock = false;
+    setStatus(`Compass awakened — ${currentStage()?.name || "next island"} unlocked.`);
+    vibrate([25, 30, 25]);
+  }
+
+  function advanceStage() {
+    stageIndex += 1;
+    unlocked = false;
+    target = null;
+    reachLock = false;
+    displayedAngle = 0;
+    deviceHeading = 0;
+    targetBearing = 0;
+
+    if (el.answer) el.answer.value = "";
+
+    if (stageIndex >= STAGES.length) {
+      setStatus("🏴‍☠️ Treasure found. The hunt is complete.");
+      vibrate([60, 40, 60, 40, 120]);
       return;
     }
 
-    state.unlocked = true;
-    state.lastMessage = payload.message;
-    updateUIFromState(await (await fetch('/api/state')).json());
-    setStatus(payload.message);
-    if (navigator.vibrate) navigator.vibrate(28);
-    el.answer.value = '';
-  } finally {
-    el.unlockBtn.disabled = false;
+    setStatus(`A new log awakens. Solve the next clue.`);
   }
-}
 
-async function pushLocation(lat, lon) {
-  const now = Date.now();
-  if (now - state.lastSentAt < 700) return;
-  state.lastSentAt = now;
+  function submitAnswer() {
+    const stage = currentStage();
+    if (!stage) return;
 
-  try {
-    const res = await fetch('/api/location', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lat, lon }),
-    });
-    const payload = await res.json();
-    if (!res.ok) return;
+    const value = (el.answer?.value || "").trim().toLowerCase();
 
-    const oldStage = state.stageIndex;
-    updateUIFromState(payload);
+    if (value === stage.password) {
+      target = stage;
+      unlockStage();
+    } else {
+      setStatus("Wrong password. The sea rejects this course.");
+      vibrate(35);
+    }
+  }
 
-    if (Number.isFinite(payload.distance_m)) {
-      state.distance = payload.distance_m;
-      state.bearing = payload.bearing_deg ?? state.bearing;
-      state.targetBearing = payload.bearing_deg ?? state.targetBearing;
-      state.targetDisplayAngle = normalizeAngle((payload.bearing_deg ?? 0) - (state.heading || 0));
-      el.distanceText.textContent = formatDistance(payload.distance_m);
-      el.directionText.textContent = `${bearingLabel(payload.bearing_deg ?? 0)} · ${Math.round(payload.bearing_deg ?? 0)}°`;
-      el.distanceLabel.textContent = formatDistance(payload.distance_m);
-      el.bearingValue.textContent = `${Math.round(payload.bearing_deg ?? 0)}° · ${bearingLabel(payload.bearing_deg ?? 0)}`;
-      el.targetLabel.textContent = `${bearingLabel(payload.bearing_deg ?? 0)}°`;
-      if (payload.distance_m <= 50 && payload.advanced) {
-        showFlash();
-        if (navigator.vibrate) navigator.vibrate([40, 30, 40]);
-        showSuccess(payload.finished ? 'Treasure found.' : 'A new log awakens.');
+  // =========================
+  // MOTION / COMPASS HEADING
+  // =========================
+  function handleOrientation(event) {
+    const now = performance.now();
+    if (now - lastOrientationUpdate < ORIENTATION_UPDATE_MS) return;
+    lastOrientationUpdate = now;
+
+    let heading = null;
+
+    // iOS Safari
+    if (typeof event.webkitCompassHeading === "number") {
+      heading = normalizeAngle(event.webkitCompassHeading);
+    } else if (typeof event.alpha === "number") {
+      // Generic fallback
+      const screenAngle = (screen.orientation && typeof screen.orientation.angle === "number")
+        ? screen.orientation.angle
+        : (typeof window.orientation === "number" ? window.orientation : 0);
+
+      heading = normalizeAngle(360 - event.alpha + screenAngle);
+    }
+
+    if (Number.isFinite(heading)) {
+      deviceHeading = heading;
+      if (!unlocked) {
+        // Keep the idle compass calm instead of spinning wildly
+        displayedAngle = smoothAngle(displayedAngle, heading, 0.06);
+        updateCompassUI(displayedAngle, heading, lastDistance ?? 0);
       }
     }
+  }
 
-    if (payload.stage_index !== oldStage) {
-      state.targetDisplayAngle = 0;
-      state.displayAngle = 0;
+  async function requestMotionPermissionIfNeeded() {
+    try {
+      const DO = window.DeviceOrientationEvent;
+      if (!DO) {
+        setStatus("Motion sensors are unavailable on this device.");
+        return;
+      }
+
+      if (typeof DO.requestPermission === "function") {
+        const result = await DO.requestPermission();
+        if (result === "granted") {
+          window.addEventListener("deviceorientation", handleOrientation, true);
+          window.addEventListener("deviceorientationabsolute", handleOrientation, true);
+          setStatus("Motion access granted.");
+        } else {
+          setStatus("Motion access denied.");
+        }
+      } else {
+        window.addEventListener("deviceorientation", handleOrientation, true);
+        window.addEventListener("deviceorientationabsolute", handleOrientation, true);
+      }
+    } catch {
+      setStatus("Motion permission could not be enabled.");
     }
-  } catch (error) {
-    console.error(error);
-  }
-}
-
-function smoothAnimate() {
-  const target = state.targetDisplayAngle || 0;
-  let current = state.displayAngle || 0;
-  const diff = ((target - current + 540) % 360) - 180;
-  current = normalizeAngle(current + diff * 0.08);
-  state.displayAngle = current;
-  if (el.compassRing) {
-    el.compassRing.style.setProperty('--ring-rotation', `${-normalizeAngle(state.heading || 0)}deg`);
-  }
-  const targetDotAngle = ((state.targetBearing || 0) - (state.heading || 0) - 90) * Math.PI / 180;
-  const radius = 42;
-  const cx = 50;
-  const cy = 50;
-  const x = cx + radius * Math.cos(targetDotAngle);
-  const y = cy + radius * Math.sin(targetDotAngle);
-  if (el.targetDot) {
-    el.targetDot.style.left = `${x}%`;
-    el.targetDot.style.top = `${y}%`;
   }
 
-  requestAnimationFrame(smoothAnimate);
-}
-
-async function requestMotionPermission() {
-  try {
-    const D = window.DeviceOrientationEvent;
-    if (D && typeof D.requestPermission === 'function') {
-      const result = await D.requestPermission();
-      state.motionReady = result === 'granted';
-    } else {
-      state.motionReady = true;
+  // =========================
+  // GEOLOCATION
+  // =========================
+  function startTracking() {
+    if (!navigator.geolocation) {
+      setStatus("Geolocation is unavailable on this browser.");
+      return;
     }
-  } catch (e) {
-    state.motionReady = false;
-  }
-  el.motionText.textContent = state.motionReady ? 'Ready' : 'Pending';
-}
 
-function attachMotion() {
-  const handler = (event) => {
-    let heading = null;
-    if (typeof event.webkitCompassHeading === 'number') {
-      heading = event.webkitCompassHeading;
-    } else if (typeof event.alpha === 'number') {
-      const orientationAngle = screen.orientation?.angle ?? window.orientation ?? 0;
-      heading = normalizeAngle(360 - event.alpha + orientationAngle);
+    navigator.geolocation.watchPosition(
+      (pos) => {
+        const now = Date.now();
+        if (now - lastGeoUpdate < GEO_UPDATE_MS) return;
+        lastGeoUpdate = now;
+
+        if (!unlocked || !target) return;
+
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+
+        const dist = getDistance(lat, lon, target.lat, target.lon);
+        const bearing = getBearing(lat, lon, target.lat, target.lon);
+
+        lastDistance = dist;
+        targetBearing = bearing;
+
+        // Key formula:
+        // final compass rotation = target bearing - device heading
+        const rawFinal = normalizeAngle(bearing - deviceHeading);
+
+        // Smooth the actual displayed angle toward the raw final angle
+        displayedAngle = smoothAngle(displayedAngle, rawFinal, SMOOTHING);
+
+        updateCompassUI(displayedAngle, bearing, dist);
+
+        if (dist <= UNLOCK_RADIUS_METERS && !reachLock) {
+          reachLock = true;
+          vibrate([40, 30, 40]);
+          setStatus("Island reached. Next clue unlocked.");
+          setTimeout(() => {
+            advanceStage();
+          }, 850);
+        }
+      },
+      () => {
+        setStatus("Enable location access to continue the hunt.");
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 1000,
+        timeout: 10000,
+      }
+    );
+  }
+
+  // =========================
+  // RAF LOOP FOR SMOOTHNESS
+  // =========================
+  function animationLoop() {
+    if (unlocked && target) {
+      const rawFinal = normalizeAngle(targetBearing - deviceHeading);
+      displayedAngle = smoothAngle(displayedAngle, rawFinal, SMOOTHING);
+      updateCompassUI(displayedAngle, targetBearing, lastDistance ?? 0);
+    } else if (!unlocked && Number.isFinite(deviceHeading)) {
+      displayedAngle = smoothAngle(displayedAngle, deviceHeading, 0.04);
+      updateCompassUI(displayedAngle, deviceHeading, lastDistance ?? 0);
     }
-    if (Number.isFinite(heading)) {
-      state.heading = heading;
-      state.motionReady = true;
-      el.motionText.textContent = 'Ready';
+
+    requestAnimationFrame(animationLoop);
+  }
+
+  // =========================
+  // EVENTS
+  // =========================
+  document.addEventListener("DOMContentLoaded", async () => {
+    if (el.answer) {
+      el.answer.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") submitAnswer();
+      });
     }
-  };
 
-  if (window.DeviceOrientationEvent) {
-    window.addEventListener('deviceorientationabsolute', handler, true);
-    window.addEventListener('deviceorientation', handler, true);
-  }
-}
+    if (document.getElementById("unlockBtn")) {
+      document.getElementById("unlockBtn").addEventListener("click", submitAnswer);
+    }
 
-function attachGeolocation() {
-  if (!navigator.geolocation) {
-    setStatus('Geolocation unavailable on this device.');
-    return;
-  }
+    if (document.getElementById("motionBtn")) {
+      document.getElementById("motionBtn").addEventListener("click", requestMotionPermissionIfNeeded);
+    }
 
-  navigator.geolocation.watchPosition(
-    (pos) => {
-      const lat = pos.coords.latitude;
-      const lon = pos.coords.longitude;
-      state.gpsReady = true;
-      state.lastFix = new Date();
-      el.fixChip.textContent = 'Fix acquired';
-      el.lastFixText.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      pushLocation(lat, lon);
-    },
-    () => {
-      setStatus('Enable location access to continue the hunt.');
-    },
-    { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 }
-  );
-}
+    // Start calm idle animation
+    requestAnimationFrame(animationLoop);
 
-function wireControls() {
-  el.unlockBtn.addEventListener('click', verifyPassword);
-  el.answer.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') verifyPassword();
+    // Start GPS tracking immediately; it only becomes active once unlocked
+    startTracking();
+
+    setStatus("Awaiting the first password...");
   });
-  el.motionBtn.addEventListener('click', requestMotionPermission);
-  el.resetBtn.addEventListener('click', async () => {
-    await fetch('/api/reset', { method: 'POST' });
-    location.reload();
-  });
-}
 
-(function init() {
-  cacheDom();
-  wireControls();
-  attachMotion();
-  attachGeolocation();
-  fetchState();
-  renderStageDots();
-  smoothAnimate();
+  // Expose for inline button handlers if your HTML uses them
+  window.submitAnswer = submitAnswer;
+  window.requestMotionPermissionIfNeeded = requestMotionPermissionIfNeeded;
 })();
