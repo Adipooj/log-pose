@@ -21,10 +21,37 @@ class Stage:
     lon: float
 
 STAGES: List[Stage] = [
-    Stage("aaryan", "First Log", 28.573680831410506, 77.36733479575953),
-    Stage("aditya", "Second Log", 28.567157868385173, 77.32114207516422),
-    Stage("vanya", "Third Log", 28.566992798291995, 77.32549283808748),
-    Stage("yash", "Fourth Log", 28.54140182564927, 77.3468556111019),
+    # Stage 1 - TGIP
+    Stage(
+        "tgip",
+        "First Log",
+        28.5684,
+        77.3258,
+    ),
+
+    # Stage 2 - Chili's
+    Stage(
+        "chilis",
+        "Second Log",
+        28.567076916927906,
+        77.32153569862942,
+    ),
+
+    # Stage 3 - Ramagya
+    Stage(
+        "ramagya",
+        "Third Log",
+        28.573822843126553,
+        77.3666849092518,
+    ),
+
+    # Stage 4 - Theos
+    Stage(
+        "theos",
+        "Fourth Log",
+        28.570619809817703,
+        77.36203113808759,
+    ),
 ]
 
 def _state() -> Dict[str, Any]:
