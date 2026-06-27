@@ -13,12 +13,32 @@
   const SNAP_NEAR_CARDINAL = 1.2;
 
   const STAGES = [
-    { password: "aaryan", lat: 28.573680831410506, lon: 77.36733479575953, name: "First Log" },
-    { password: "aditya", lat: 28.567157868385173, lon: 77.32114207516422, name: "Second Log" },
-    { password: "vanya", lat: 28.566992798291995, lon: 77.32549283808748, name: "Third Log" },
-    { password: "yash", lat: 28.54140182564927, lon: 77.3468556111019, name: "Fourth Log" },
-  ];
-
+  {
+    password: "tgip",
+    lat: 28.5684,
+    lon: 77.3258,
+    name: "First Log",
+  },
+  {
+    password: "chilis",
+    lat: 28.567076916927906,
+    lon: 77.32153569862942,
+    name: "Second Log",
+  },
+  {
+    password: "ramagya",
+    lat: 28.573822843126553,
+    lon: 77.3666849092518,
+    name: "Third Log",
+  },
+  {
+    password: "theos",
+    lat: 28.570619809817703,
+    lon: 77.36203113808759,
+    name: "Fourth Log",
+  },
+];
+  
   // =========================
   // DOM
   // =========================
